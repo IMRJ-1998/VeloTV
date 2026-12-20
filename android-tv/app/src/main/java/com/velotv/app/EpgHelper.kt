@@ -58,6 +58,42 @@ object EpgHelper {
         Channel("fallback_in_ddnational", "DDNational.in", "DD National", "", DEMO_STREAM_B, ChannelRegion.INDIA, ChannelCategory.ENTERTAINMENT)
     )
 
+    private val countryCodeMap = mapOf(
+        "in" to "India",
+        "br" to "Brazil",
+        "cz" to "Czech Republic",
+        "pl" to "Poland",
+        "ro" to "Romania",
+        "hu" to "Hungary",
+        "sg" to "Asia",
+        "tw" to "Taiwan",
+        "vn" to "Vietnam",
+        "us" to "US",
+        "uk" to "UK",
+        "gb" to "UK",
+        "fr" to "France",
+        "de" to "Germany",
+        "es" to "Spain",
+        "mx" to "Mexico",
+        "ar" to "Argentina",
+        "cl" to "Chile",
+        "co" to "Colombia"
+    )
+
+    private val knownRegionPhrases = listOf(
+        "latin america" to "Latin America",
+        "central europe" to "Central Europe",
+        "czech republic" to "Czech Republic",
+        "brazil" to "Brazil",
+        "poland" to "Poland",
+        "romania" to "Romania",
+        "hungary" to "Hungary",
+        "taiwan" to "Taiwan",
+        "vietnam" to "Vietnam",
+        "india" to "India",
+        "asia" to "Asia"
+    )
+
     private val showScheduleMap = mapOf(
         "hbosignaturelatinamerica.us" to listOf(
             "Succession: Connor's Wedding",
@@ -66,6 +102,54 @@ object EpgHelper {
             "Chernobyl: 1:23:45",
             "The Sopranos: Pine Barrens",
             "Euphoria: Special"
+        ),
+        "hbo.br" to listOf(
+            "Cidade de Deus",
+            "House of the Dragon (BR)",
+            "Dune: Part Two (BR)",
+            "O Auto da Compadecida",
+            "The Last of Us (BR)",
+            "Tropa de Elite"
+        ),
+        "hbo.cz" to listOf(
+            "Burning Bush",
+            "The Batman (CZ)",
+            "True Detective (CZ)",
+            "Interstellar (CZ)",
+            "Chernobyl (CZ)",
+            "The White Lotus (CZ)"
+        ),
+        "hbo.pl" to listOf(
+            "Wataha",
+            "The Last of Us (PL)",
+            "The White Lotus (PL)",
+            "Oppenheimer (PL)",
+            "Succession (PL)",
+            "Ida"
+        ),
+        "hbo.ro" to listOf(
+            "Umbre",
+            "Hackerville",
+            "Dune: Part Two (RO)",
+            "The Last of Us (RO)",
+            "The Batman (RO)",
+            "Chernobyl (RO)"
+        ),
+        "hbo.hu" to listOf(
+            "House of the Dragon (CE)",
+            "Oppenheimer (CE)",
+            "The White Lotus (CE)",
+            "Succession (CE)",
+            "True Detective (CE)",
+            "The Last of Us (CE)"
+        ),
+        "hbo.sg" to listOf(
+            "The Last of Us (Asia)",
+            "Mad Max: Fury Road",
+            "John Wick: Chapter 4",
+            "Inception",
+            "House of the Dragon (Asia)",
+            "Oppenheimer"
         ),
         "hbo.us" to listOf("Dune: Part Two", "House of the Dragon", "The Last of Us", "Oppenheimer", "The Batman", "Interstellar"),
         "hbohits.sg" to listOf("Mad Max: Fury Road", "John Wick: Chapter 4", "The Batman", "Inception", "Tenet", "Top Gun: Maverick"),
@@ -79,10 +163,11 @@ object EpgHelper {
     )
 
     private val nameAliasToKey = listOf(
+        "hbo signature latin america" to "hbosignaturelatinamerica.us",
         "hbo signature" to "hbosignaturelatinamerica.us",
         "hbo hits" to "hbohits.sg",
         "hbo family" to "hbofamily.us",
-        "hbo asia" to "hbo.us",
+        "hbo asia" to "hbo.sg",
         "hbo hd" to "hbo.us",
         "hbo" to "hbo.us",
         "aaj tak" to "aajtak.in",
@@ -93,20 +178,66 @@ object EpgHelper {
         "dd national" to "ddnational.in"
     )
 
-    private val qualitySuffixRegex = Regex("@(sd|hd|fhd|uhd|4k)\\b", RegexOption.IGNORE_CASE)
+    private val qualitySuffixRegex = Regex("@(sd|hd|fhd|uhd|4k|vietnam|taiwan)\\b", RegexOption.IGNORE_CASE)
+    private val parenRegex = Regex("\\(([^)]+)\\)")
+    private val technicalParenRegex = Regex("^(\\d+[pi]|sd|hd|fhd|uhd|4k|geo-blocked|not 24/7)$", RegexOption.IGNORE_CASE)
     private val bracketRegex = Regex("\\[.*?]|\\(.*?\\)")
     private val whitespaceRegex = Regex("\\s+")
+
+    /**
+     * Extracts country/region label from channel name (e.g. "HBO 2 (Brazil)" -> "Brazil")
+     * or falls back to tvg-id country suffix (e.g. "HBO2.pl@SD" -> "Poland").
+     */
+    fun extractCountry(channel: Channel): String {
+        for (m in parenRegex.findAll(channel.name)) {
+            val inner = m.groupValues[1].trim()
+            if (inner.isNotEmpty() && !technicalParenRegex.matches(inner)) {
+                return inner
+            }
+        }
+
+        val lowName = channel.name.lowercase(Locale.ROOT)
+        for ((phrase, display) in knownRegionPhrases) {
+            if (lowName.contains(phrase)) return display
+        }
+
+        val idBase = channel.tvgId.trim().lowercase(Locale.ROOT).replace(qualitySuffixRegex, "").trim()
+        val dotIdx = idBase.lastIndexOf('.')
+        if (dotIdx != -1 && dotIdx + 1 < idBase.length) {
+            val code = idBase.substring(dotIdx + 1)
+            countryCodeMap[code]?.let { return it }
+        }
+
+        return if (channel.region == ChannelRegion.INDIA) "India" else ""
+    }
 
     fun normalizeEpgKey(channel: Channel): String {
         val idKey = channel.tvgId.trim().lowercase(Locale.ROOT).replace(qualitySuffixRegex, "").trim()
         if (idKey.isNotEmpty() && showScheduleMap.containsKey(idKey)) return idKey
 
+        val country = extractCountry(channel).lowercase(Locale.ROOT)
         val nameKey = channel.name
             .lowercase(Locale.ROOT)
             .replace(bracketRegex, "")
             .replace(qualitySuffixRegex, "")
             .replace(whitespaceRegex, " ")
             .trim()
+
+        // Prefer country-matched HBO schedule when country is present after channel name
+        if (channel.region == ChannelRegion.HBO && country.isNotEmpty()) {
+            when {
+                nameKey.contains("signature") && country.contains("latin america") -> return "hbosignaturelatinamerica.us"
+                nameKey.contains("hits") -> return "hbohits.sg"
+                nameKey.contains("family") -> return "hbofamily.us"
+                country.contains("brazil") -> return "hbo.br"
+                country.contains("czech") -> return "hbo.cz"
+                country.contains("poland") -> return "hbo.pl"
+                country.contains("romania") -> return "hbo.ro"
+                country.contains("hungary") || country.contains("central europe") -> return "hbo.hu"
+                country.contains("asia") || country.contains("taiwan") || country.contains("vietnam") -> return "hbo.sg"
+                country.contains("latin america") -> return "hbosignaturelatinamerica.us"
+            }
+        }
 
         for ((needle, canonical) in nameAliasToKey) {
             if (nameKey == needle || nameKey.contains(needle)) {
@@ -138,22 +269,24 @@ object EpgHelper {
     ): ChannelFourSlots {
         val key = normalizeEpgKey(channel)
         val mockTitles = showScheduleMap[key]
+        val country = extractCountry(channel)
+        val tag = if (country.isNotEmpty() && country != "India") " ($country)" else ""
 
         val fallbackTitles = when {
             channel.region == ChannelRegion.HBO ->
-                listOf("HBO Feature Presentation", "HBO Prime Series", "HBO Spotlight Film", "HBO Late Night")
+                listOf("HBO Feature Presentation$tag", "HBO Prime Series$tag", "HBO Spotlight Film$tag", "HBO Late Night$tag")
             channel.category == ChannelCategory.MOVIES ->
-                listOf("LIVE Feature Film", "Prime Cinema", "Late Night Feature", "Classic Encore")
+                listOf("LIVE Feature Film$tag", "Prime Cinema$tag", "Late Night Feature$tag", "Classic Encore$tag")
             channel.category == ChannelCategory.NEWS ->
-                listOf("LIVE News Desk", "Prime Bulletin", "Special Report", "World Roundup")
+                listOf("LIVE News Desk$tag", "Prime Bulletin$tag", "Special Report$tag", "World Roundup$tag")
             channel.category == ChannelCategory.SPORTS ->
-                listOf("LIVE Match Coverage", "Sports Center", "Highlight Reel", "Post-Game Analysis")
+                listOf("LIVE Match Coverage$tag", "Sports Center$tag", "Highlight Reel$tag", "Post-Game Analysis$tag")
             channel.category == ChannelCategory.KIDS ->
-                listOf("LIVE Animated Hour", "Adventure Block", "Cartoon Showcase", "Family Classics")
+                listOf("LIVE Animated Hour$tag", "Adventure Block$tag", "Cartoon Showcase$tag", "Family Classics$tag")
             channel.category == ChannelCategory.MUSIC ->
-                listOf("LIVE Top Hits", "Evening Beats", "Retro Classics", "Late Night Lounge")
+                listOf("LIVE Top Hits$tag", "Evening Beats$tag", "Retro Classics$tag", "Late Night Lounge$tag")
             else ->
-                listOf("LIVE Broadcast", "Prime Showcase", "Evening Drama", "Late Night Variety")
+                listOf("LIVE Broadcast$tag", "Prime Showcase$tag", "Evening Drama$tag", "Late Night Variety$tag")
         }
 
         val elapsed = (nowMs - timeSlots[0]).coerceAtLeast(0L)
@@ -181,8 +314,6 @@ object EpgHelper {
     fun pickFeaturedHboChannel(channels: List<Channel>): Channel {
         return channels.firstOrNull { it.name.contains("hbo signature latin america", ignoreCase = true) }
             ?: channels.firstOrNull { it.tvgId.startsWith("HBOSignatureLatinAmerica", ignoreCase = true) }
-            ?: channels.firstOrNull { it.name.contains("hbo asia hd", ignoreCase = true) }
-            ?: channels.firstOrNull { it.region == ChannelRegion.HBO }
             ?: fallbackHboChannels.first()
     }
 

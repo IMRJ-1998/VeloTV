@@ -124,27 +124,14 @@ private fun VeloTvApp(playerController: PlayerController) {
     var otaRelease by remember { mutableStateOf<OtaRelease?>(null) }
     var isDownloadingOta by remember { mutableStateOf(false) }
     var slotEpoch by remember { mutableLongStateOf(System.currentTimeMillis() / (30L * 60L * 1000L)) }
-    var featuredFallbackStep by remember { mutableStateOf(0) }
     var restoreGridChannelId by remember { mutableStateOf<String?>(null) }
 
     val stageFullscreenFocus = remember { FocusRequester() }
     val backToHboFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
-    // Prioritized featured HBO candidates so if HBO Signature LatAm is offline, stage auto-switches fast to live HBO Asia HD
-    val featuredCandidates = remember(channels) {
-        val hboList = channels.filter { it.region == ChannelRegion.HBO }
-        val sigLatAm = hboList.firstOrNull { it.name.contains("hbo signature latin america", ignoreCase = true) }
-        val asiaHd = hboList.firstOrNull { it.name.contains("hbo asia hd", ignoreCase = true) }
-        val otherLive = hboList.filter {
-            it.id != sigLatAm?.id &&
-                it.id != asiaHd?.id &&
-                !it.name.contains("Geo-blocked", ignoreCase = true) &&
-                !it.url.contains("sattvgo.com.br", ignoreCase = true)
-        }
-        listOfNotNull(asiaHd, sigLatAm) + otherLive + EpgHelper.fallbackHboChannels.first()
-    }
-    val featuredHbo = featuredCandidates[featuredFallbackStep.coerceIn(0, featuredCandidates.lastIndex)]
+    // Always show HBO Signature Latin America on the Home Featured Stage
+    val featuredHbo = remember(channels) { EpgHelper.pickFeaturedHboChannel(channels) }
     val timeSlots = remember(slotEpoch) { EpgHelper.getUpcomingTimeSlots(slotEpoch * 30L * 60L * 1000L) }
 
     // 30-second clock alignment check
@@ -192,17 +179,6 @@ private fun VeloTvApp(playerController: PlayerController) {
             playerController.stopAndFreeDecoder()
         } else {
             playerController.play(target)
-        }
-    }
-
-    // Auto-advance featured HBO stream if the primary one errors out so the top stage plays live video
-    LaunchedEffect(playerController.uiState, fullscreenChannel, isGridExpanded) {
-        if (fullscreenChannel == null && !isGridExpanded &&
-            playerController.uiState == PlaybackUiState.ERROR &&
-            featuredFallbackStep + 1 < featuredCandidates.size &&
-            featuredFallbackStep < 4
-        ) {
-            featuredFallbackStep += 1
         }
     }
 
@@ -762,11 +738,15 @@ private fun ChannelTimelineRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val country = remember(channel) { EpgHelper.extractCountry(channel) }
+                val baseTag = if (channel.region == ChannelRegion.HBO) "HBO" else channel.category.label.uppercase()
                 Text(
-                    text = if (channel.region == ChannelRegion.HBO) "HBO" else channel.category.label.uppercase(),
+                    text = if (country.isNotEmpty()) "$baseTag • ${country.uppercase()}" else baseTag,
                     color = TextMuted,
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
