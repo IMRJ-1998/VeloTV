@@ -24,9 +24,26 @@ Designed for low-RAM Android TV Sticks (1GB RAM class hardware) with an Apple TV
 3. Wait ~1 minute for the **Deploy VeloTV to GitHub Pages** workflow to finish. Your live URL will be:
    `https://<YOUR_USERNAME>.github.io/<YOUR_REPO>/`
 
-## Running on Mi TV Stick (Without Play Store)
-- **Option A (TV Browser / Shortcut):** Open `https://<YOUR_USERNAME>.github.io/<YOUR_REPO>/` in TV Bro / Chrome on your Mi TV Stick.
-- **Option B (Kotlin Android TV Wrapper + Native Media3 ExoPlayer):** Point your Android TV app at the GitHub Pages URL (or sync the built `dist/` / M3U logic). Note: `https://` GitHub Pages enforces browser mixed-content rules on `http://` IPTV streams in a standard browser, whereas a native Kotlin `Media3 ExoPlayer` implementation plays `http://`, `.mpd`, `.ts`, and CORS-restricted streams natively.
+## Running on Mi TV Stick (Native Android TV APK — No Play Store)
+The `android-tv/` folder contains a pure native **Kotlin + Jetpack Compose + Media3 ExoPlayer** app tuned for 1GB RAM hardware:
+- **Zero browser CORS / mixed-content blocks** (`usesCleartextTraffic="true"`, custom `User-Agent`/`Referer`, HLS `.m3u8`, DASH `.mpd`, `.ts`).
+- **Low RAM footprint:** ExoPlayer video buffer capped at 8 MB (`maxBufferMs = 12s`), logo `LruCache` capped at 36 downsampled `RGB_565` bitmaps, R8 minified & resource-shrunk release APK.
+- **Auto-Updates Without Play Store:**
+  - Channels auto-refresh every 6 hours in the background from `iptv-org`.
+  - GitHub Actions (`.github/workflows/android-apk.yml`) automatically builds and publishes `app-release.apk` to **GitHub Releases** whenever `android-tv/` changes. The TV app checks `releases/latest` on launch and offers a 1-click **Update** button.
+
+### Build & Sideload via Wi-Fi ADB
+1. Enable Developer Options on Mi TV Stick (**Settings → Device Preferences → About → Click Build 7 times**), then enable **ADB Debugging**.
+2. Build locally (or download `app-release.apk` from your GitHub **Releases** tab):
+   ```powershell
+   cd android-tv
+   .\gradlew.bat :app:assembleRelease
+   ```
+3. Install over Wi-Fi:
+   ```powershell
+   adb connect <MI_TV_STICK_IP>:5555
+   adb install -r android-tv\app\build\outputs\apk\release\app-release.apk
+   ```
 
 ## Local Development
 ```bash

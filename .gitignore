@@ -6,3 +6,13 @@ dist-ssr
 .env.*
 .DS_Store
 Thumbs.db
+android-tv/.gradle
+android-tv/build
+android-tv/app/build
+android-tv/.idea
+android-tv/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
