@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 
 enum class PlaybackUiState { IDLE, LOADING, PLAYING, ERROR }
 
@@ -32,9 +33,13 @@ class PlayerController(private val context: Context) {
     private val prefs = context.getSharedPreferences("velotv_prefs", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
+    private var stallWatchdogRunnable: Runnable? = null
     private var autoRetryCount = 0
     private var triedForceHls = false
     private var currentChannel: Channel? = null
+
+    private val defaultUserAgent =
+        "Mozilla/5.0 (Linux; Android 10; MiTV-Stick) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
     var uiState by mutableStateOf(PlaybackUiState.IDLE)
         private set
@@ -53,15 +58,16 @@ class PlayerController(private val context: Context) {
     var activeAudioIdx by mutableIntStateOf(0)
         private set
 
+    // Balanced buffer tuned for smooth live IPTV playback on 1GB RAM Mi TV Stick
     private val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            4_000,   // minBufferMs
-            12_000,  // maxBufferMs (kept small for 1GB RAM Mi TV Stick)
-            1_500,   // bufferForPlaybackMs
-            3_000    // bufferForPlaybackAfterRebufferMs
+            8_000,   // minBufferMs
+            25_000,  // maxBufferMs
+            2_000,   // bufferForPlaybackMs
+            4_000    // bufferForPlaybackAfterRebufferMs
         )
-        .setTargetBufferBytes(8 * 1024 * 1024) // 8 MB hard cap on video buffer
-        .setPrioritizeTimeOverSizeThresholds(false)
+        .setTargetBufferBytes(16 * 1024 * 1024) // 16 MB cap
+        .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
@@ -75,24 +81,32 @@ class PlayerController(private val context: Context) {
                     if (uiState != PlaybackUiState.ERROR) {
                         uiState = PlaybackUiState.LOADING
                         if (statusMessage.isEmpty()) {
-                            statusMessage = "Loading ${currentChannel?.name ?: "stream"}…"
+                            statusMessage = "Buffering ${currentChannel?.name ?: "stream"}…"
                         }
+                    }
+                    if (player.playWhenReady) {
+                        armStallWatchdog()
                     }
                 }
                 Player.STATE_READY -> {
+                    cancelStallWatchdog()
                     autoRetryCount = 0
                     uiState = PlaybackUiState.PLAYING
                     statusMessage = ""
                 }
                 Player.STATE_ENDED -> {
-                    scheduleAutoRetry("Stream ended — reconnecting…")
+                    cancelStallWatchdog()
+                    scheduleAutoRetry("Live stream ended — refreshing…")
                 }
-                Player.STATE_IDLE -> Unit
+                Player.STATE_IDLE -> cancelStallWatchdog()
             }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             isPaused = !isPlaying && player.playbackState == Player.STATE_READY
+            if (isPlaying) {
+                cancelStallWatchdog()
+            }
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -121,6 +135,7 @@ class PlayerController(private val context: Context) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            cancelStallWatchdog()
             Log.e("VeloTV", "Playback error on ${currentChannel?.name} (${currentChannel?.url}): ${error.errorCodeName}", error)
             val cause = error.cause
             if (!triedForceHls && cause is UnrecognizedInputFormatException) {
@@ -148,6 +163,7 @@ class PlayerController(private val context: Context) {
 
     fun play(channel: Channel, resetRetryBudget: Boolean = true, forceHls: Boolean = false) {
         cancelScheduledRetry()
+        cancelStallWatchdog()
         if (resetRetryBudget) {
             autoRetryCount = 0
             triedForceHls = false
@@ -159,18 +175,18 @@ class PlayerController(private val context: Context) {
         activeAudioIdx = 0
         uiState = PlaybackUiState.LOADING
         statusMessage = if (autoRetryCount > 0) {
-            "Reconnecting (${autoRetryCount}/2)…"
+            "Refreshing stream (${autoRetryCount}/4)…"
         } else {
             "Loading ${channel.name}…"
         }
 
-        Log.i("VeloTV", "Playing ${channel.name} -> ${channel.url} (forceHls=$forceHls)")
+        Log.i("VeloTV", "Playing ${channel.name} -> ${channel.url} (forceHls=$forceHls, retry=$autoRetryCount)")
 
         val httpFactory = DefaultHttpDataSource.Factory().apply {
-            setConnectTimeoutMs(8_000)
-            setReadTimeoutMs(12_000)
+            setConnectTimeoutMs(10_000)
+            setReadTimeoutMs(15_000)
             setAllowCrossProtocolRedirects(true)
-            setUserAgent(channel.userAgent.ifEmpty { "VeloTV/1.0 (Android TV)" })
+            setUserAgent(channel.userAgent.ifEmpty { defaultUserAgent })
             if (channel.referrer.isNotEmpty()) {
                 setDefaultRequestProperties(mapOf("Referer" to channel.referrer))
             }
@@ -184,15 +200,19 @@ class PlayerController(private val context: Context) {
         }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
         val source = mediaSourceFactory.createMediaSource(itemBuilder.build())
 
         player.setMediaSource(source)
+        player.seekToDefaultPosition()
         player.prepare()
         player.playWhenReady = true
+        armStallWatchdog()
     }
 
     fun stopAndFreeDecoder() {
         cancelScheduledRetry()
+        cancelStallWatchdog()
         player.playWhenReady = false
         player.stop()
         player.clearMediaItems()
@@ -202,6 +222,7 @@ class PlayerController(private val context: Context) {
 
     fun togglePlayPause() {
         if (player.isPlaying) {
+            cancelStallWatchdog()
             player.pause()
             isPaused = true
         } else {
@@ -259,14 +280,37 @@ class PlayerController(private val context: Context) {
             .build()
     }
 
+    private fun armStallWatchdog() {
+        cancelStallWatchdog()
+        val runnable = Runnable {
+            if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) {
+                Log.w("VeloTV", "Buffering stall detected on ${currentChannel?.name} — auto-refreshing")
+                scheduleAutoRetry("Stream stalled — refreshing…")
+            }
+        }
+        stallWatchdogRunnable = runnable
+        handler.postDelayed(runnable, 10_000L)
+    }
+
+    private fun cancelStallWatchdog() {
+        stallWatchdogRunnable?.let { handler.removeCallbacks(it) }
+        stallWatchdogRunnable = null
+    }
+
     private fun scheduleAutoRetry(reason: String) {
         val ch = currentChannel ?: return
         cancelScheduledRetry()
-        if (autoRetryCount < 2) {
+        cancelStallWatchdog()
+        if (autoRetryCount < 4) {
             autoRetryCount += 1
-            val delay = if (autoRetryCount == 1) 1500L else 3000L
+            val delay = when (autoRetryCount) {
+                1 -> 1500L
+                2 -> 3000L
+                3 -> 5000L
+                else -> 8000L
+            }
             uiState = PlaybackUiState.LOADING
-            statusMessage = "Stream interrupted — retrying ($autoRetryCount/2)…"
+            statusMessage = "Stream interrupted — refreshing ($autoRetryCount/4)…"
             val runnable = Runnable { play(ch, resetRetryBudget = false) }
             retryRunnable = runnable
             handler.postDelayed(runnable, delay)
@@ -283,6 +327,7 @@ class PlayerController(private val context: Context) {
 
     fun release() {
         cancelScheduledRetry()
+        cancelStallWatchdog()
         player.removeListener(listener)
         player.release()
     }
