@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -11,15 +12,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 
 enum class PlaybackUiState { IDLE, LOADING, PLAYING, ERROR }
 
@@ -29,6 +33,7 @@ class PlayerController(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
     private var autoRetryCount = 0
+    private var triedForceHls = false
     private var currentChannel: Channel? = null
 
     var uiState by mutableStateOf(PlaybackUiState.IDLE)
@@ -103,6 +108,19 @@ class PlayerController(private val context: Context) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            Log.e("VeloTV", "Playback error on ${currentChannel?.name} (${currentChannel?.url}): ${error.errorCodeName}", error)
+            val cause = error.cause
+            if (!triedForceHls && cause is UnrecognizedInputFormatException) {
+                val ch = currentChannel ?: return
+                triedForceHls = true
+                play(ch, resetRetryBudget = false, forceHls = true)
+                return
+            }
+            if (cause is HttpDataSource.InvalidResponseCodeException && cause.responseCode in listOf(401, 403, 404, 410)) {
+                uiState = PlaybackUiState.ERROR
+                statusMessage = "HTTP ${cause.responseCode} (stream offline or geo-blocked)"
+                return
+            }
             scheduleAutoRetry(error.localizedMessage ?: "Playback error (${error.errorCodeName})")
         }
     }
@@ -115,9 +133,12 @@ class PlayerController(private val context: Context) {
             .build()
     }
 
-    fun play(channel: Channel, resetRetryBudget: Boolean = true) {
+    fun play(channel: Channel, resetRetryBudget: Boolean = true, forceHls: Boolean = false) {
         cancelScheduledRetry()
-        if (resetRetryBudget) autoRetryCount = 0
+        if (resetRetryBudget) {
+            autoRetryCount = 0
+            triedForceHls = false
+        }
         currentChannel = channel
         subtitleTracks = emptyList()
         activeSubtitleIdx = 0
@@ -127,6 +148,8 @@ class PlayerController(private val context: Context) {
         } else {
             "Loading ${channel.name}…"
         }
+
+        Log.i("VeloTV", "Playing ${channel.name} -> ${channel.url} (forceHls=$forceHls)")
 
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             setConnectTimeoutMs(8_000)
@@ -138,9 +161,15 @@ class PlayerController(private val context: Context) {
             }
         }
 
+        val lowerUrl = channel.url.lowercase()
+        val itemBuilder = MediaItem.Builder().setUri(Uri.parse(channel.url))
+        when {
+            forceHls || lowerUrl.contains(".m3u8") -> itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            lowerUrl.contains(".mpd") -> itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        }
+
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
-        val mediaItem = MediaItem.fromUri(Uri.parse(channel.url))
-        val source = mediaSourceFactory.createMediaSource(mediaItem)
+        val source = mediaSourceFactory.createMediaSource(itemBuilder.build())
 
         player.setMediaSource(source)
         player.prepare()

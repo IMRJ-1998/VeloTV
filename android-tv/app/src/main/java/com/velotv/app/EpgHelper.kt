@@ -179,9 +179,9 @@ object EpgHelper {
     }
 
     fun pickFeaturedHboChannel(channels: List<Channel>): Channel {
-        return channels.firstOrNull { normalizeEpgKey(it) == "hbosignaturelatinamerica.us" }
-            ?: channels.firstOrNull { it.name.contains("hbo signature latin america", ignoreCase = true) }
-            ?: channels.firstOrNull { it.name.contains("hbo signature", ignoreCase = true) }
+        return channels.firstOrNull { it.name.contains("hbo signature latin america", ignoreCase = true) }
+            ?: channels.firstOrNull { it.tvgId.startsWith("HBOSignatureLatinAmerica", ignoreCase = true) }
+            ?: channels.firstOrNull { it.name.contains("hbo asia hd", ignoreCase = true) }
             ?: channels.firstOrNull { it.region == ChannelRegion.HBO }
             ?: fallbackHboChannels.first()
     }

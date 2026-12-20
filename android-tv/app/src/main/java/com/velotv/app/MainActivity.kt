@@ -124,12 +124,26 @@ private fun VeloTvApp(playerController: PlayerController) {
     var otaRelease by remember { mutableStateOf<OtaRelease?>(null) }
     var isDownloadingOta by remember { mutableStateOf(false) }
     var slotEpoch by remember { mutableLongStateOf(System.currentTimeMillis() / (30L * 60L * 1000L)) }
+    var featuredFallbackStep by remember { mutableStateOf(0) }
 
     val stageFullscreenFocus = remember { FocusRequester() }
     val backToHboFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
-    val featuredHbo = remember(channels) { EpgHelper.pickFeaturedHboChannel(channels) }
+    // Prioritized featured HBO candidates so if HBO Signature LatAm is offline, stage auto-switches fast to live HBO Asia HD
+    val featuredCandidates = remember(channels) {
+        val hboList = channels.filter { it.region == ChannelRegion.HBO }
+        val sigLatAm = hboList.firstOrNull { it.name.contains("hbo signature latin america", ignoreCase = true) }
+        val asiaHd = hboList.firstOrNull { it.name.contains("hbo asia hd", ignoreCase = true) }
+        val otherLive = hboList.filter {
+            it.id != sigLatAm?.id &&
+                it.id != asiaHd?.id &&
+                !it.name.contains("Geo-blocked", ignoreCase = true) &&
+                !it.url.contains("sattvgo.com.br", ignoreCase = true)
+        }
+        listOfNotNull(asiaHd, sigLatAm) + otherLive + EpgHelper.fallbackHboChannels.first()
+    }
+    val featuredHbo = featuredCandidates[featuredFallbackStep.coerceIn(0, featuredCandidates.lastIndex)]
     val timeSlots = remember(slotEpoch) { EpgHelper.getUpcomingTimeSlots(slotEpoch * 30L * 60L * 1000L) }
 
     // 30-second clock alignment check
@@ -177,6 +191,17 @@ private fun VeloTvApp(playerController: PlayerController) {
             playerController.stopAndFreeDecoder()
         } else {
             playerController.play(target)
+        }
+    }
+
+    // Auto-advance featured HBO stream if the primary one errors out so the top stage plays live video
+    LaunchedEffect(playerController.uiState, fullscreenChannel, isGridExpanded) {
+        if (fullscreenChannel == null && !isGridExpanded &&
+            playerController.uiState == PlaybackUiState.ERROR &&
+            featuredFallbackStep + 1 < featuredCandidates.size &&
+            featuredFallbackStep < 4
+        ) {
+            featuredFallbackStep += 1
         }
     }
 
@@ -233,7 +258,7 @@ private fun VeloTvApp(playerController: PlayerController) {
     ) {
         if (!isGridExpanded) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top 52%: Featured Live HBO Player
+                // Top 52%: Featured Live HBO Stage
                 FeaturedStage(
                     channel = featuredHbo,
                     timeSlots = timeSlots,
@@ -453,8 +478,23 @@ private fun FeaturedStage(
                         view.player = playerController.player
                     }
                 },
+                onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        if (playerController.uiState == PlaybackUiState.LOADING) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = playerController.statusMessage.ifEmpty { "Connecting to ${channel.name}…" },
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         if (playerController.uiState == PlaybackUiState.ERROR) {
@@ -966,6 +1006,7 @@ private fun FullscreenPlayerOverlay(
                     view.player = playerController.player
                 }
             },
+            onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize()
         )
 
