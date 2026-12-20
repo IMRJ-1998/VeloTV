@@ -48,6 +48,10 @@ class PlayerController(private val context: Context) {
         private set
     var activeSubtitleIdx by mutableIntStateOf(0)
         private set
+    var audioTracks by mutableStateOf<List<AudioTrackOption>>(emptyList())
+        private set
+    var activeAudioIdx by mutableIntStateOf(0)
+        private set
 
     private val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
@@ -92,19 +96,28 @@ class PlayerController(private val context: Context) {
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            val found = ArrayList<SubtitleTrackOption>()
+            val foundSubtitles = ArrayList<SubtitleTrackOption>()
+            val foundAudio = ArrayList<AudioTrackOption>()
             for (gIdx in 0 until tracks.groups.size) {
                 val group = tracks.groups[gIdx]
                 if (group.type == C.TRACK_TYPE_TEXT) {
                     for (tIdx in 0 until group.length) {
                         val fmt = group.getTrackFormat(tIdx)
-                        val label = fmt.label ?: fmt.language?.uppercase() ?: "CC ${found.size + 1}"
-                        found.add(SubtitleTrackOption(gIdx, tIdx, label))
+                        val label = fmt.label ?: fmt.language?.uppercase() ?: "CC ${foundSubtitles.size + 1}"
+                        foundSubtitles.add(SubtitleTrackOption(gIdx, tIdx, label))
+                    }
+                } else if (group.type == C.TRACK_TYPE_AUDIO) {
+                    for (tIdx in 0 until group.length) {
+                        val fmt = group.getTrackFormat(tIdx)
+                        val label = fmt.label ?: fmt.language?.uppercase() ?: "Audio ${foundAudio.size + 1}"
+                        foundAudio.add(AudioTrackOption(gIdx, tIdx, label))
                     }
                 }
             }
-            subtitleTracks = found
+            subtitleTracks = foundSubtitles
+            audioTracks = foundAudio
             applySubtitleSelection(tracks)
+            applyAudioSelection(tracks)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -142,6 +155,8 @@ class PlayerController(private val context: Context) {
         currentChannel = channel
         subtitleTracks = emptyList()
         activeSubtitleIdx = 0
+        audioTracks = emptyList()
+        activeAudioIdx = 0
         uiState = PlaybackUiState.LOADING
         statusMessage = if (autoRetryCount > 0) {
             "Reconnecting (${autoRetryCount}/2)…"
@@ -213,6 +228,12 @@ class PlayerController(private val context: Context) {
         applySubtitleSelection(player.currentTracks)
     }
 
+    fun cycleAudioTrack() {
+        if (audioTracks.isEmpty()) return
+        activeAudioIdx = (activeAudioIdx + 1) % audioTracks.size
+        applyAudioSelection(player.currentTracks)
+    }
+
     private fun applySubtitleSelection(tracks: Tracks) {
         val builder = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
@@ -226,6 +247,16 @@ class PlayerController(private val context: Context) {
             }
         }
         player.trackSelectionParameters = builder.build()
+    }
+
+    private fun applyAudioSelection(tracks: Tracks) {
+        if (audioTracks.isEmpty()) return
+        val opt = audioTracks[activeAudioIdx.coerceIn(0, audioTracks.lastIndex)]
+        val group = tracks.groups.getOrNull(opt.groupIndex)?.mediaTrackGroup ?: return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .addOverride(TrackSelectionOverride(group, opt.trackIndex))
+            .build()
     }
 
     private fun scheduleAutoRetry(reason: String) {

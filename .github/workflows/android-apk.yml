@@ -32,8 +32,22 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Restore signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/velotv.keystore"
+
+      - name: Read app version
+        id: version
+        run: echo "name=$(grep -oP 'versionName = \"\\K[^\"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+
       - name: Build minified Release APK
         run: ./gradlew :app:assembleRelease --no-daemon
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/velotv.keystore
+          KEYSTORE_PASSWORD: android
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -44,10 +58,11 @@ jobs:
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: VeloTV Android TV v1.0.${{ github.run_number }}
+          tag_name: v${{ steps.version.outputs.name }}
+          name: VeloTV Android TV v${{ steps.version.outputs.name }}
           body: |
             Ultra-light Native Kotlin + Media3 ExoPlayer APK for Android TV / Mi TV Stick (1GB RAM).
             - Plays HLS (.m3u8), DASH (.mpd), MPEG-TS (.ts), and HTTP streams natively (no browser CORS limits).
             - Built-in 6-hour India + HBO playlist auto-refresh & GitHub Releases OTA self-updater.
           files: android-tv/app/build/outputs/apk/release/app-release.apk
+          overwrite_files: true

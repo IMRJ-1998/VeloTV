@@ -58,6 +58,12 @@ data class SubtitleTrackOption(
     val label: String
 )
 
+data class AudioTrackOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String
+)
+
 data class OtaRelease(
     val tagName: String,
     val apkUrl: String

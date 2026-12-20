@@ -125,6 +125,7 @@ private fun VeloTvApp(playerController: PlayerController) {
     var isDownloadingOta by remember { mutableStateOf(false) }
     var slotEpoch by remember { mutableLongStateOf(System.currentTimeMillis() / (30L * 60L * 1000L)) }
     var featuredFallbackStep by remember { mutableStateOf(0) }
+    var restoreGridChannelId by remember { mutableStateOf<String?>(null) }
 
     val stageFullscreenFocus = remember { FocusRequester() }
     val backToHboFocus = remember { FocusRequester() }
@@ -230,6 +231,12 @@ private fun VeloTvApp(playerController: PlayerController) {
         }
     }
 
+    LaunchedEffect(restoreGridChannelId, filteredChannels) {
+        val channelId = restoreGridChannelId ?: return@LaunchedEffect
+        val index = filteredChannels.indexOfFirst { it.id == channelId }
+        if (index >= 0) listState.scrollToItem(index)
+    }
+
     BackHandler(enabled = fullscreenChannel != null || isGridExpanded) {
         when {
             fullscreenChannel != null -> {
@@ -321,7 +328,12 @@ private fun VeloTvApp(playerController: PlayerController) {
                             ChannelTimelineRow(
                                 channel = ch,
                                 timeSlots = timeSlots,
-                                onClick = { fullscreenChannel = ch },
+                                restoreFocus = restoreGridChannelId == ch.id,
+                                onFocusRestored = { restoreGridChannelId = null },
+                                onClick = {
+                                    restoreGridChannelId = ch.id
+                                    fullscreenChannel = ch
+                                },
                                 onDpadDownFromRow0 = if (index == 0) {
                                     { isGridExpanded = true }
                                 } else null
@@ -417,7 +429,12 @@ private fun VeloTvApp(playerController: PlayerController) {
                         ChannelTimelineRow(
                             channel = ch,
                             timeSlots = timeSlots,
-                            onClick = { fullscreenChannel = ch },
+                            restoreFocus = restoreGridChannelId == ch.id,
+                            onFocusRestored = { restoreGridChannelId = null },
+                            onClick = {
+                                restoreGridChannelId = ch.id
+                                fullscreenChannel = ch
+                            },
                             onDpadDownFromRow0 = null
                         )
                     }
@@ -433,7 +450,7 @@ private fun VeloTvApp(playerController: PlayerController) {
                 playerController = playerController,
                 onClose = {
                     fullscreenChannel = null
-                    if (!isGridExpanded) {
+                    if (restoreGridChannelId == null && !isGridExpanded) {
                         scope.launch {
                             delay(40L)
                             runCatching { stageFullscreenFocus.requestFocus() }
@@ -679,11 +696,22 @@ private fun TimeSlotHeader(channelCount: Int, timeSlots: LongArray) {
 private fun ChannelTimelineRow(
     channel: Channel,
     timeSlots: LongArray,
+    restoreFocus: Boolean,
+    onFocusRestored: () -> Unit,
     onClick: () -> Unit,
     onDpadDownFromRow0: (() -> Unit)?
 ) {
     var focused by remember { mutableStateOf(false) }
+    val rowFocus = remember { FocusRequester() }
     val slots = remember(channel, timeSlots) { EpgHelper.getChannel4Slots(channel, timeSlots) }
+
+    LaunchedEffect(restoreFocus) {
+        if (restoreFocus) {
+            delay(60L)
+            runCatching { rowFocus.requestFocus() }
+            onFocusRestored()
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -702,6 +730,7 @@ private fun ChannelTimelineRow(
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { focused = it.isFocused }
+            .focusRequester(rowFocus)
             .onPreviewKeyEvent { evt ->
                 if (evt.type == KeyEventType.KeyDown && evt.key == Key.DirectionDown && onDpadDownFromRow0 != null) {
                     onDpadDownFromRow0()
@@ -944,6 +973,8 @@ private fun FullscreenPlayerOverlay(
     var osdVisible by remember { mutableStateOf(true) }
     var lastActivityTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val playFocus = remember { FocusRequester() }
+    val overlayFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     val slots = remember(channel, timeSlots) { EpgHelper.getChannel4Slots(channel, timeSlots) }
 
     LaunchedEffect(Unit) {
@@ -957,6 +988,8 @@ private fun FullscreenPlayerOverlay(
         if (playerController.uiState == PlaybackUiState.PLAYING) {
             delay(4000L)
             osdVisible = false
+            delay(16L)
+            runCatching { overlayFocus.requestFocus() }
         }
     }
 
@@ -968,11 +1001,17 @@ private fun FullscreenPlayerOverlay(
         }
         else -> "Subtitles: On"
     }
+    val audioLabel = playerController.audioTracks
+        .getOrNull(playerController.activeAudioIdx)
+        ?.let { "Audio: ${it.label}" }
+        ?: "Audio"
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(overlayFocus)
+            .focusable()
             .onPreviewKeyEvent { evt ->
                 if (evt.type == KeyEventType.KeyDown) {
                     lastActivityTick = System.currentTimeMillis()
@@ -982,6 +1021,10 @@ private fun FullscreenPlayerOverlay(
                     }
                     if (!osdVisible) {
                         osdVisible = true
+                        scope.launch {
+                            delay(16L)
+                            runCatching { playFocus.requestFocus() }
+                        }
                         return@onPreviewKeyEvent true
                     }
                 }
@@ -1128,6 +1171,14 @@ private fun FullscreenPlayerOverlay(
                             selected = playerController.subtitlesEnabled,
                             onClick = {
                                 playerController.toggleSubtitles()
+                                lastActivityTick = System.currentTimeMillis()
+                            }
+                        )
+                        TvPillButton(
+                            label = audioLabel,
+                            selected = playerController.audioTracks.size > 1,
+                            onClick = {
+                                playerController.cycleAudioTrack()
                                 lastActivityTick = System.currentTimeMillis()
                             }
                         )
